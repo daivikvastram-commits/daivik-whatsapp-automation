@@ -24,7 +24,8 @@ const CONSTANTS = {
     MIN_PHONE_LENGTH: 10,
     MAX_PHONE_LENGTH: 15,
     MESSAGE_TIMEOUT: 30000, // 30 seconds
-    DEFAULT_IMAGE_URL: 'https://www.gstatic.com/webp/gallery/1.jpg'
+    DEFAULT_IMAGE_URL: 'https://www.gstatic.com/webp/gallery/1.jpg',
+    LADDU_GOPAL_IMAGE_URL: 'https://daivikvastram.com/cdn/shop/files/Laddu_Gopal_dress_0000_Laddu_Gopal_dress.jpg'
   },
 
   // Error Codes

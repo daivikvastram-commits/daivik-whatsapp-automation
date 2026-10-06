@@ -2,6 +2,11 @@ const axios = require("axios");
 const { getFirestore } = require("firebase-admin/firestore");
 const logger = require("../utils/logger");
 const CONSTANTS = require("../utils/constants");
+const {
+  resolveTemplateOptions,
+  prepareTemplateContacts,
+  invalidTemplateRequest
+} = require("../utils/bulkTemplate");
 
 const db = getFirestore();
 
@@ -79,6 +84,14 @@ class BulkWhatsappSender {
    * @returns {Promise<object>} Send result with messageId or error
    */
   async sendMataRaniTemplate(to, bodyParams = []) {
+    return this.sendTemplateMessage(to, bodyParams);
+  }
+
+  async sendTemplateMessage(to, bodyParams = [], options = {}) {
+    const { templateName, imageUrl } = resolveTemplateOptions(options);
+    if (!Array.isArray(bodyParams)) {
+      throw invalidTemplateRequest("bodyParams must be an array");
+    }
     const normalizedPhone = this.normalizePhone(to);
 
     const payload = {
@@ -87,7 +100,7 @@ class BulkWhatsappSender {
       to: normalizedPhone,
       type: "template",
       template: {
-        name: "mata_rani_new_collections",
+        name: templateName,
         language: { code: "en" },
         components: [
           {
@@ -96,8 +109,7 @@ class BulkWhatsappSender {
               {
                 type: "image",
                 image: {
-                  link: process.env.MATA_RANI_IMAGE_URL ||
-                    CONSTANTS.WHATSAPP.DEFAULT_IMAGE_URL
+                  link: imageUrl
                 }
               }
             ]
@@ -105,6 +117,14 @@ class BulkWhatsappSender {
         ]
       }
     };
+
+    // Keep the existing image-only Mata Rani payload unchanged.
+    if (templateName === "laddu_gopal_dress" && bodyParams.length) {
+      payload.template.components.push({
+        type: "body",
+        parameters: bodyParams.map(value => ({ type: "text", text: String(value) }))
+      });
+    }
 
     try {
       const response = await axios.post(
@@ -120,11 +140,14 @@ class BulkWhatsappSender {
       );
 
       const messageId = response.data.messages?.[0]?.id;
-      logger.info(`Message sent`, { phone: normalizedPhone, messageId });
+      logger.info("Template message accepted by Meta", {
+        phone: normalizedPhone, templateName, messageId
+      });
 
       return {
         success: true,
         phone: normalizedPhone,
+        templateName,
         messageId,
         timestamp: new Date().toISOString()
       };
@@ -134,6 +157,7 @@ class BulkWhatsappSender {
                           "Unknown error";
       logger.error(`Message send failed`, {
         phone: normalizedPhone,
+        templateName,
         error: errorMessage,
         code: error.response?.data?.error?.code
       });
@@ -141,6 +165,7 @@ class BulkWhatsappSender {
       return {
         success: false,
         phone: normalizedPhone,
+        templateName,
         error: errorMessage,
         timestamp: new Date().toISOString()
       };
@@ -150,10 +175,12 @@ class BulkWhatsappSender {
   /**
    * Add message to queue
    */
-  addToQueue(phone, bodyParams = []) {
+  addToQueue(phone, bodyParams = [], options = {}) {
+    const templateOptions = resolveTemplateOptions(options);
     this.queue.push({
       phone,
       bodyParams,
+      ...templateOptions,
       status: "pending",
       addedAt: new Date().toISOString()
     });
@@ -167,15 +194,14 @@ class BulkWhatsappSender {
   /**
    * Add multiple messages to queue
    */
-  addBatchToQueue(contacts) {
+  addBatchToQueue(contacts, options = {}) {
     if (!Array.isArray(contacts)) {
       throw new Error("Contacts must be an array");
     }
 
-    contacts.forEach(contact => {
-      const phone = contact.phone || contact;
-      const bodyParams = contact.bodyParams || [];
-      this.addToQueue(phone, bodyParams);
+    const preparedContacts = prepareTemplateContacts(contacts, options);
+    preparedContacts.forEach(contact => {
+      this.addToQueue(contact.phone, contact.bodyParams, contact);
     });
 
     return {
@@ -209,7 +235,7 @@ class BulkWhatsappSender {
       const job = this.queue.shift();
 
       try {
-        const result = await this.sendMataRaniTemplate(job.phone, job.bodyParams);
+        const result = await this.sendTemplateMessage(job.phone, job.bodyParams, job);
 
         if (result.success) {
           results.sent++;
@@ -240,6 +266,7 @@ class BulkWhatsappSender {
         results.details.push({
           success: false,
           phone: job.phone,
+          templateName: job.templateName,
           error: error.message,
           timestamp: new Date().toISOString()
         });
@@ -297,7 +324,7 @@ class BulkWhatsappSender {
    * @param {object} metadata - Additional metadata
    * @returns {Promise<object>} Campaign details with ID
    */
-  async saveCampaign(campaignName, contacts, metadata = {}) {
+  async saveCampaign(campaignName, contacts, metadata = {}, options = {}) {
     if (!campaignName) {
       throw new Error("Campaign name is required");
     }
@@ -306,8 +333,11 @@ class BulkWhatsappSender {
       throw new Error("Contacts must be a non-empty array");
     }
 
+    const templateOptions = resolveTemplateOptions(options);
+    const preparedContacts = prepareTemplateContacts(contacts, templateOptions);
     const campaign = {
       name: campaignName,
+      ...templateOptions,
       totalContacts: contacts.length,
       status: "pending",
       metadata,
@@ -325,15 +355,17 @@ class BulkWhatsappSender {
 
       // Save contacts in batch
       const batch = db.batch();
-      contacts.forEach(contact => {
+      preparedContacts.forEach(contact => {
         const contactRef = db
           .collection(CONSTANTS.FIREBASE.CAMPAIGNS)
           .doc(docRef.id)
           .collection(CONSTANTS.FIREBASE.CONTACTS)
           .doc();
         batch.set(contactRef, {
-          phone: contact.phone || contact,
-          bodyParams: contact.bodyParams || [],
+          phone: contact.phone,
+          bodyParams: contact.bodyParams,
+          templateName: contact.templateName,
+          imageUrl: contact.imageUrl,
           status: "pending",
           createdAt: new Date().toISOString()
         });
@@ -346,6 +378,7 @@ class BulkWhatsappSender {
       return {
         campaignId: docRef.id,
         name: campaignName,
+        ...templateOptions,
         totalContacts: contacts.length,
         status: "ready"
       };
@@ -415,7 +448,10 @@ class BulkWhatsappSender {
       });
 
       // Add to queue and process
-      this.addBatchToQueue(campaign.contacts);
+      this.addBatchToQueue(campaign.contacts, {
+        templateName: campaign.templateName,
+        imageUrl: campaign.imageUrl
+      });
       const results = await this.processQueue(onProgress);
 
       // Update campaign with results

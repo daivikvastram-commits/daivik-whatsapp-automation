@@ -1,15 +1,16 @@
 const bulkSender = require("../services/bulkWhatsappService");
 const logger = require("../utils/logger");
 const CONSTANTS = require("../utils/constants");
+const { prepareTemplateContacts } = require("../utils/bulkTemplate");
 
 /**
  * Send bulk messages to contacts
  * POST /bulk/send
- * Body: { contacts: [{ phone, bodyParams }, ...], campaignName?: string, saveCampaign?: boolean }
+ * Body: { contacts, campaignName?, saveCampaign?, templateName?, imageUrl? }
  */
 async function sendBulkMessages(req, res) {
   try {
-    const { contacts, campaignName, saveCampaign } = req.body;
+    const { contacts, campaignName, saveCampaign, templateName, imageUrl } = req.body;
 
     // Validation
     if (!Array.isArray(contacts) || contacts.length === 0) {
@@ -26,16 +27,19 @@ async function sendBulkMessages(req, res) {
       });
     }
 
+    const options = { templateName, imageUrl };
+    const preparedContacts = prepareTemplateContacts(contacts, options);
+
     // Save campaign if requested
     let campaignId = null;
     if (saveCampaign && campaignName) {
-      const campaign = await bulkSender.saveCampaign(campaignName, contacts);
+      const campaign = await bulkSender.saveCampaign(campaignName, preparedContacts, {}, options);
       campaignId = campaign.campaignId;
       logger.info("Campaign saved during bulk send", { campaignId });
     }
 
     // Add to queue
-    const queueInfo = bulkSender.addBatchToQueue(contacts);
+    const queueInfo = bulkSender.addBatchToQueue(preparedContacts, options);
     logger.info("Bulk messages queued", { count: contacts.length, queueSize: queueInfo.queueSize });
 
     res.status(CONSTANTS.HTTP_STATUS.ACCEPTED).json({
@@ -52,7 +56,7 @@ async function sendBulkMessages(req, res) {
     });
   } catch (error) {
     logger.error("Bulk send request error", { error: error.message });
-    res.status(CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
+    res.status(error.status || CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
       error: error.message,
       code: CONSTANTS.ERROR_CODES.INVALID_REQUEST
     });
@@ -101,11 +105,11 @@ function clearBulkQueue(req, res) {
 /**
  * Create new campaign
  * POST /bulk/campaign/create
- * Body: { name, contacts, metadata }
+ * Body: { name, contacts, metadata?, templateName?, imageUrl? }
  */
 async function createCampaign(req, res) {
   try {
-    const { name, contacts, metadata } = req.body;
+    const { name, contacts, metadata, templateName, imageUrl } = req.body;
 
     if (!name || typeof name !== "string" || name.trim().length === 0) {
       return res.status(CONSTANTS.HTTP_STATUS.BAD_REQUEST).json({
@@ -121,7 +125,9 @@ async function createCampaign(req, res) {
       });
     }
 
-    const campaign = await bulkSender.saveCampaign(name.trim(), contacts, metadata);
+    const campaign = await bulkSender.saveCampaign(name.trim(), contacts, metadata, {
+      templateName, imageUrl
+    });
     logger.info("Campaign created", { campaignId: campaign.campaignId, name });
 
     res.status(CONSTANTS.HTTP_STATUS.CREATED).json({
@@ -130,7 +136,7 @@ async function createCampaign(req, res) {
     });
   } catch (error) {
     logger.error("Campaign creation error", { error: error.message });
-    res.status(CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
+    res.status(error.status || CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
       error: error.message,
       code: CONSTANTS.ERROR_CODES.INVALID_REQUEST
     });
@@ -208,11 +214,11 @@ async function sendCampaign(req, res) {
 /**
  * Quick test send - single message to test the template
  * POST /bulk/test
- * Body: { phone, bodyParams }
+ * Body: { phone, bodyParams?, templateName?, imageUrl? }
  */
 async function testSend(req, res) {
   try {
-    const { phone, bodyParams } = req.body;
+    const { phone, bodyParams, templateName, imageUrl } = req.body;
 
     if (!phone) {
       return res.status(CONSTANTS.HTTP_STATUS.BAD_REQUEST).json({
@@ -222,7 +228,9 @@ async function testSend(req, res) {
     }
 
     logger.info("Test message send requested", { phone });
-    const result = await bulkSender.sendMataRaniTemplate(phone, bodyParams);
+    const result = await bulkSender.sendTemplateMessage(phone, bodyParams, {
+      templateName, imageUrl
+    });
 
     if (result.success) {
       res.status(CONSTANTS.HTTP_STATUS.OK).json({
@@ -239,7 +247,7 @@ async function testSend(req, res) {
     }
   } catch (error) {
     logger.error("Test send error", { error: error.message });
-    res.status(CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
+    res.status(error.status || CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
       error: error.message,
       code: CONSTANTS.ERROR_CODES.SEND_FAILED
     });

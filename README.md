@@ -54,6 +54,13 @@ curl -X POST http://localhost:3000/bulk/test \
 
 ## 📡 API Quick Reference
 
+The `api` and `daivik` Firebase functions serve the same application. The Meta
+callback URL is
+`https://us-central1-whatsapp-automation-1efb0.cloudfunctions.net/api/webhook`.
+Use the deployed `WHATSAPP_VERIFY_TOKEN` for verification and subscribe to
+`messages`. Both functions have separate in-memory queues; send and monitor
+each bulk batch through the same function URL.
+
 **Send Bulk Messages:**
 ```bash
 POST /bulk/send
@@ -70,6 +77,25 @@ GET /bulk/status
 POST /bulk/test
 {"phone": "7827284932"}
 ```
+
+To select the Laddu Gopal template, pass `"templateName": "laddu_gopal_dress"`
+to `/bulk/test`, `/bulk/send`, or `/bulk/campaign/create`. The default remains
+`mata_rani_new_collections`. Both use English (`en`) and an image header.
+Laddu Gopal uses
+`https://daivikvastram.com/cdn/shop/files/Laddu_Gopal_dress_0000_Laddu_Gopal_dress.jpg`;
+set `LADDU_GOPAL_IMAGE_URL` or pass `imageUrl` to override it with a public HTTPS
+image. Contact objects can override the batch's `templateName` and `imageUrl`.
+Campaigns persist these choices; older campaigns default to Mata Rani.
+
+```json
+{
+  "templateName": "laddu_gopal_dress",
+  "contacts": [{ "phone": "7827284932" }]
+}
+```
+
+Queue acceptance and Meta API acceptance are not delivery confirmations.
+Delivery and failures are reported through the `messages` webhook.
 
 **Create Campaign:**
 ```bash

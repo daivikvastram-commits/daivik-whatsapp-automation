@@ -265,6 +265,29 @@ curl -X POST http://localhost:3000/bulk/campaign/campaign_abc123/send
 
 ## 📋 Template Configuration
 
+`POST /bulk/test`, `POST /bulk/send`, and `POST /bulk/campaign/create`
+accept optional `templateName` and `imageUrl`. Supported template names:
+`mata_rani_new_collections` (default) and `laddu_gopal_dress`.
+For bulk requests, contact objects can override these fields. Campaigns retain
+their selections when saved and sent later.
+
+### Laddu Gopal Dress
+
+English (`en`), with an image header. Default image:
+`https://daivikvastram.com/cdn/shop/files/Laddu_Gopal_dress_0000_Laddu_Gopal_dress.jpg`.
+Override with `LADDU_GOPAL_IMAGE_URL` or a public HTTPS `imageUrl` in the request.
+Pass `bodyParams` only when the approved template has corresponding body
+placeholders. Static website buttons require no send-time parameters.
+
+```bash
+curl --request POST 'https://us-central1-whatsapp-automation-1efb0.cloudfunctions.net/api/bulk/test' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{"phone":"7827284932","templateName":"laddu_gopal_dress"}'
+```
+
+API acceptance is not delivery. Check webhook statuses for `delivered` or `failed`;
+template selection does not bypass Meta marketing delivery restrictions.
+
 ### Mata Rani New Collections Template
 
 The template supports:

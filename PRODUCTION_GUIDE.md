@@ -229,6 +229,10 @@ const client = redis.createClient();
 
 ## 🧪 Testing in Production
 
+Set `ADMIN_TOKEN` as a secret in the hosting environment and export the same
+value as `$ADMIN_TOKEN` in your shell before running the protected requests.
+The `/admin` panel and all `/bulk/*` endpoints require a bearer token.
+
 ### 1. **Health Check**
 ```bash
 curl -X GET https://YOUR_DOMAIN/health
@@ -238,6 +242,7 @@ curl -X GET https://YOUR_DOMAIN/health
 ```bash
 curl -X POST https://YOUR_DOMAIN/bulk/test \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -d '{"phone": "917827284932"}'
 ```
 
@@ -245,6 +250,7 @@ curl -X POST https://YOUR_DOMAIN/bulk/test \
 ```bash
 curl -X POST https://YOUR_DOMAIN/bulk/send \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -d '{
     "contacts": ["917827284932", "919876543210"],
     "campaignName": "Test Campaign"
@@ -253,7 +259,8 @@ curl -X POST https://YOUR_DOMAIN/bulk/send \
 
 ### 4. **Monitor Queue Status**
 ```bash
-curl -X GET https://YOUR_DOMAIN/bulk/status
+curl -X GET https://YOUR_DOMAIN/bulk/status \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ---
@@ -277,7 +284,7 @@ curl -X GET https://YOUR_DOMAIN/bulk/status
 
 4. **Document Endpoints**
    - Share API documentation with team
-   - Document authentication (if added)
+   - Store `ADMIN_TOKEN` securely and document bearer authentication
    - Document rate limits and quotas
 
 ---
@@ -295,6 +302,7 @@ curl -X GET https://YOUR_DOMAIN/health
 # Test with known good number
 curl -X POST https://YOUR_DOMAIN/bulk/test \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -d '{"phone": "7827284932"}'
 ```
 
@@ -308,10 +316,12 @@ curl -X POST https://YOUR_DOMAIN/bulk/test \
 ### Issue: Queue Backup
 ```bash
 # Clear stuck queue
-curl -X POST https://YOUR_DOMAIN/bulk/clear
+curl -X POST https://YOUR_DOMAIN/bulk/clear \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Check queue status
-curl -X GET https://YOUR_DOMAIN/bulk/status
+curl -X GET https://YOUR_DOMAIN/bulk/status \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Consider increasing rate limit temporarily
 # Edit utils/constants.js RATE_LIMIT value

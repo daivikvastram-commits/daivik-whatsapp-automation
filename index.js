@@ -1,9 +1,23 @@
 require("./config/firebase");
 
 const { onRequest } = require("firebase-functions/v2/https");
+const { defineSecret } = require("firebase-functions/params");
 const app = require("./server");
+const shopifyAccessToken = defineSecret("SHOPIFY_ACCESS_TOKEN");
 
-// Export as HTTP Cloud Function v2
-// Cloud Run automatically manages PORT and other environment variables
-exports.daivik = onRequest(app);
-exports.api = onRequest(app);
+function handleRequest(req, res) {
+  const accessToken = shopifyAccessToken.value();
+  if (accessToken) {
+    process.env.SHOPIFY_ACCESS_TOKEN = accessToken;
+  }
+  return app(req, res);
+}
+
+exports.daivik = onRequest(
+  { secrets: [shopifyAccessToken] },
+  handleRequest
+);
+exports.api = onRequest(
+  { secrets: [shopifyAccessToken] },
+  handleRequest
+);

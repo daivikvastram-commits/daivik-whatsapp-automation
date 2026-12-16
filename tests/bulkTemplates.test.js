@@ -5,10 +5,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 const CONSTANTS = require("../utils/constants");
 const templateHelper = require("../utils/bulkTemplate");
+const phoneHelper = require("../utils/phone");
+const whatsappApi = require("../utils/whatsappApi");
+const httpErrorHelper = require("../utils/httpError");
 
 function createSender() {
   const requests = [];
   const savedContacts = [];
+  let batchCommits = 0;
   let savedCampaign;
   const db = {
     collection: () => ({
@@ -23,7 +27,7 @@ function createSender() {
     }),
     batch: () => ({
       set: (ref, data) => savedContacts.push(data),
-      commit: async () => {}
+      commit: async () => { batchCommits++; }
     })
   };
   const logger = { info() {}, warn() {}, error() {} };
@@ -46,6 +50,9 @@ function createSender() {
         if (name === "../utils/logger") return logger;
         if (name === "../utils/constants") return CONSTANTS;
         if (name === "../utils/bulkTemplate") return templateHelper;
+        if (name === "../utils/phone") return phoneHelper;
+        if (name === "../utils/whatsappApi") return whatsappApi;
+        if (name === "../utils/httpError") return httpErrorHelper;
         throw new Error(`Unexpected module: ${name}`);
       },
       setTimeout
@@ -53,7 +60,13 @@ function createSender() {
   );
   const sender = module.exports;
   sender.delay = async () => {};
-  return { sender, requests, savedContacts, campaign: () => savedCampaign };
+  return {
+    sender,
+    requests,
+    savedContacts,
+    batchCommits: () => batchCommits,
+    campaign: () => savedCampaign
+  };
 }
 
 test("default and legacy Mata Rani sends keep the image-only payload", async () => {
@@ -74,6 +87,19 @@ test("Laddu Gopal uses its image, English language and supplied body values", as
   assert.equal(template.language.code, "en");
   assert.equal(template.components[0].parameters[0].image.link,
     process.env.LADDU_GOPAL_IMAGE_URL || CONSTANTS.WHATSAPP.LADDU_GOPAL_IMAGE_URL);
+  assert.equal(template.components[1].parameters[0].text, "Customer");
+});
+
+test("Laddu Gopal woollen dress uses its image and supplied body values", async () => {
+  const { sender, requests } = createSender();
+  await sender.sendTemplateMessage("7827284932", ["Customer"], {
+    templateName: "laddu_gopal_woollen_dress"
+  });
+  const template = requests[0].template;
+  assert.equal(template.name, "laddu_gopal_woollen_dress");
+  assert.equal(template.language.code, "en");
+  assert.equal(template.components[0].parameters[0].image.link,
+    process.env.LADDU_GOPAL_WOOLLEN_IMAGE_URL || CONSTANTS.WHATSAPP.LADDU_GOPAL_WOOLLEN_IMAGE_URL);
   assert.equal(template.components[1].parameters[0].text, "Customer");
 });
 
@@ -118,6 +144,13 @@ test("saved campaigns persist template selection and send it later", async () =>
     "https://example.com/campaign.jpg");
 });
 
+test("campaign contacts are saved in Firestore-safe batches", async () => {
+  const { sender, batchCommits, savedContacts } = createSender();
+  await sender.saveCampaign("Large campaign", Array(401).fill("7827284932"));
+  assert.equal(savedContacts.length, 401);
+  assert.equal(batchCommits(), 2);
+});
+
 test("older campaigns without template metadata still send Mata Rani", async () => {
   const { sender, requests } = createSender();
   sender.getCampaignDetails = async () => ({
@@ -125,6 +158,13 @@ test("older campaigns without template metadata still send Mata Rani", async () 
   });
   await sender.sendCampaign("old-campaign");
   assert.equal(requests[0].template.name, "mata_rani_new_collections");
+});
+
+test("campaign send waits until the shared queue is idle", async () => {
+  const { sender } = createSender();
+  sender.addToQueue("7827284932");
+  await assert.rejects(sender.sendCampaign("campaign-test"), { status: 409 });
+  assert.equal(sender.queue.length, 1);
 });
 
 test("test, bulk and campaign controllers forward the selected template", async () => {
@@ -143,6 +183,11 @@ test("test, bulk and campaign controllers forward the selected template", async 
       calls.push(options);
       assert.equal(contacts[0].templateName, "laddu_gopal_dress");
       return { queueSize: 1 };
+    },
+    sendCampaign: async () => {
+      const error = new Error("Wait for the queue");
+      error.status = 409;
+      throw error;
     },
     processQueue: async () => ({ sent: 1 })
   };
@@ -180,6 +225,9 @@ test("test, bulk and campaign controllers forward the selected template", async 
     body: { name: "Laddu", contacts: [{ phone: "7827284932" }], ...options }
   }, campaign);
   assert.equal(campaign.statusCode, 201);
+  const busyCampaign = response();
+  await controller.sendCampaign({ params: { campaignId: "campaign-test" } }, busyCampaign);
+  assert.equal(busyCampaign.statusCode, 409);
   assert.equal(calls.length, 3);
   calls.forEach(call => {
     assert.equal(call.templateName, options.templateName);
@@ -191,4 +239,23 @@ test("test, bulk and campaign controllers forward the selected template", async 
   }, invalid);
   assert.equal(invalid.statusCode, 400);
   assert.equal(calls.length, 3);
+});
+
+test("concurrent campaign sends cannot enqueue the same contacts twice", async () => {
+  const { sender, requests } = createSender();
+  let releaseLookup;
+  sender.getCampaignDetails = () => new Promise(resolve => {
+    releaseLookup = () => resolve({
+      status: "pending",
+      contacts: [{ phone: "7827284932", bodyParams: [] }]
+    });
+  });
+
+  const first = sender.sendCampaign("campaign-race");
+  await assert.rejects(sender.sendCampaign("campaign-race"), { status: 409 });
+
+  releaseLookup();
+  await first;
+
+  assert.equal(requests.length, 1);
 });

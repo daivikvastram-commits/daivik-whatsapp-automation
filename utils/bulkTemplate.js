@@ -1,24 +1,35 @@
 const CONSTANTS = require("./constants");
+const { httpError } = require("./httpError");
 
 function invalidTemplateRequest(message) {
-  const error = new Error(message);
-  error.status = CONSTANTS.HTTP_STATUS.BAD_REQUEST;
-  return error;
+  return httpError(CONSTANTS.HTTP_STATUS.BAD_REQUEST, message);
 }
+
+const TEMPLATE_IMAGES = {
+  mata_rani_new_collections: () =>
+    process.env.MATA_RANI_IMAGE_URL || CONSTANTS.WHATSAPP.DEFAULT_IMAGE_URL,
+  laddu_gopal_dress: () =>
+    process.env.LADDU_GOPAL_IMAGE_URL || CONSTANTS.WHATSAPP.LADDU_GOPAL_IMAGE_URL,
+  laddu_gopal_woollen_dress: () =>
+    process.env.LADDU_GOPAL_WOOLLEN_IMAGE_URL || CONSTANTS.WHATSAPP.LADDU_GOPAL_WOOLLEN_IMAGE_URL
+};
+
+// Templates whose approved body accepts text parameters.
+const TEMPLATES_WITH_BODY_PARAMS = new Set(["laddu_gopal_dress", "laddu_gopal_woollen_dress"]);
+
+const TEMPLATE_NAMES = Object.keys(TEMPLATE_IMAGES);
 
 function resolveTemplateOptions(options = {}) {
   const templateName = options.templateName === undefined
     ? "mata_rani_new_collections"
     : options.templateName;
 
-  if (!["mata_rani_new_collections", "laddu_gopal_dress"].includes(templateName)) {
-    throw invalidTemplateRequest("templateName must be mata_rani_new_collections or laddu_gopal_dress");
+  if (!Object.prototype.hasOwnProperty.call(TEMPLATE_IMAGES, templateName)) {
+    throw invalidTemplateRequest(`templateName must be one of: ${TEMPLATE_NAMES.join(", ")}`);
   }
 
   const imageUrl = options.imageUrl === undefined
-    ? templateName === "laddu_gopal_dress"
-      ? process.env.LADDU_GOPAL_IMAGE_URL || CONSTANTS.WHATSAPP.LADDU_GOPAL_IMAGE_URL
-      : process.env.MATA_RANI_IMAGE_URL || CONSTANTS.WHATSAPP.DEFAULT_IMAGE_URL
+    ? TEMPLATE_IMAGES[templateName]()
     : options.imageUrl;
 
   let url;
@@ -57,4 +68,10 @@ function prepareTemplateContacts(contacts, options = {}) {
   });
 }
 
-module.exports = { resolveTemplateOptions, prepareTemplateContacts, invalidTemplateRequest };
+module.exports = {
+  resolveTemplateOptions,
+  prepareTemplateContacts,
+  invalidTemplateRequest,
+  TEMPLATE_NAMES,
+  TEMPLATES_WITH_BODY_PARAMS
+};

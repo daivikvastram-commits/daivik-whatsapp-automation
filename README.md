@@ -34,6 +34,7 @@ npm install
 ```bash
 cp .env.example .env
 # Edit .env with your credentials
+# Set ADMIN_TOKEN to a long, random secret
 ```
 
 ### 3. Start Server
@@ -42,11 +43,22 @@ npm run dev      # Development
 npm start        # Production
 ```
 
+Open `http://localhost:3000/admin` and sign in with `ADMIN_TOKEN` to manage
+campaigns, send test or bulk messages, monitor the in-memory queue, and review
+COD orders. The token is required for all `/bulk/*` endpoints as well as the
+admin API; webhook endpoints remain available to Shopify and Meta.
+
+The admin app is built with React, Tailwind CSS, and Lucide icons. For live UI
+development, run `npm run dev:server` in one terminal and `npm run dev:ui` in
+another, then open `http://localhost:5173/`. `npm run dev` builds the UI and
+serves it from Express at port 3000 through `/admin`.
+
 ### 4. Test It Works
 ```bash
 curl http://localhost:3000/health
 curl -X POST http://localhost:3000/bulk/test \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
   -d '{"phone": "7827284932"}'
 ```
 
@@ -60,6 +72,11 @@ callback URL is
 Use the deployed `WHATSAPP_VERIFY_TOKEN` for verification and subscribe to
 `messages`. Both functions have separate in-memory queues; send and monitor
 each bulk batch through the same function URL.
+
+All `/bulk/*` and `/admin/api/*` requests require
+`Authorization: Bearer YOUR_ADMIN_TOKEN`. Configure `ADMIN_TOKEN` in the
+hosting environment with a long, unique secret. `/admin` is the browser-based
+operations panel; its token is kept in the current browser session only.
 
 **Send Bulk Messages:**
 ```bash
@@ -87,6 +104,11 @@ set `LADDU_GOPAL_IMAGE_URL` or pass `imageUrl` to override it with a public HTTP
 image. Contact objects can override the batch's `templateName` and `imageUrl`.
 Campaigns persist these choices; older campaigns default to Mata Rani.
 
+The Laddu Gopal woollen dress template is selected with
+`"templateName": "laddu_gopal_woollen_dress"`. It works like `laddu_gopal_dress`
+(English, image header, optional body values); set `LADDU_GOPAL_WOOLLEN_IMAGE_URL`
+or pass `imageUrl` for its header image.
+
 ```json
 {
   "templateName": "laddu_gopal_dress",
@@ -109,6 +131,9 @@ POST /bulk/campaign/create
 
 ```
 ├── server.js                    # Express entry point
+├── admin-ui/src/                 # React admin application
+├── vite.config.mjs               # Admin build and development proxy
+├── tailwind.config.cjs           # Tailwind CSS configuration
 ├── config/firebase.js           # Firebase setup
 ├── services/bulkWhatsappService.js   # Core logic
 ├── controllers/bulkWhatsappController.js # Handlers
@@ -127,6 +152,7 @@ POST /bulk/campaign/create
 - `WHATSAPP_ACCESS_TOKEN` - Meta WhatsApp API token
 - `WHATSAPP_PHONE_NUMBER_ID` - Your Business Phone ID
 - `MATA_RANI_IMAGE_URL` - Template image URL
+- `ADMIN_TOKEN` - Secret for the admin panel and bulk messaging API
 
 See `.env.example` for all options.
 
@@ -269,6 +295,11 @@ Shopify webhook URL:
 ```text
 https://api-bjcd5jjoia-uc.a.run.app/shopify/webhook
 ```
+
+For Firebase Functions, `SHOPIFY_ACCESS_TOKEN` must exist in Secret Manager and
+be bound to the `api` and `daivik` functions. Set `SHOPIFY_STORE_DOMAIN` to the
+store's `*.myshopify.com` domain in the function environment as well; the token
+alone is not enough. Redeploy functions after setting or rotating the secret.
 
 Verify token must exactly match:
 

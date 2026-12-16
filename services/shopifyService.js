@@ -1,13 +1,17 @@
 const axios = require("axios");
+const logger = require("../utils/logger");
 
 const SHOPIFY_API_VERSION = "2026-07";
-
-const STATIC_LOGO_URL =
-  "https://daivikvastram.com/cdn/shop/files/Fixed_Logo.png?v=1778159991&width=375";
+const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+const DEFAULT_TOKEN_TTL_SECONDS = 86400;
 
 let cachedToken = null;
 let tokenExpiresAt = 0;
 
+/**
+ * Resolve an Admin API access token: a configured static token, or a
+ * client-credentials token that is cached until shortly before it expires.
+ */
 async function getShopifyAccessToken() {
   const directToken = process.env.SHOPIFY_ACCESS_TOKEN;
 
@@ -15,9 +19,7 @@ async function getShopifyAccessToken() {
     return directToken;
   }
 
-  const now = Date.now();
-
-  if (cachedToken && now < tokenExpiresAt - 5 * 60 * 1000) {
+  if (cachedToken && Date.now() < tokenExpiresAt - TOKEN_REFRESH_MARGIN_MS) {
     return cachedToken;
   }
 
@@ -37,20 +39,15 @@ async function getShopifyAccessToken() {
     throw new Error("SHOPIFY_STORE_DOMAIN is missing");
   }
 
-  const url =
-    `https://${shopDomain}/admin/oauth/access_token`;
-
   const response = await axios.post(
-    url,
+    `https://${shopDomain}/admin/oauth/access_token`,
     {
       grant_type: "client_credentials",
       client_id: clientId,
       client_secret: clientSecret
     },
     {
-      headers: {
-        "Content-Type": "application/json"
-      }
+      headers: { "Content-Type": "application/json" }
     }
   );
 
@@ -58,33 +55,26 @@ async function getShopifyAccessToken() {
     throw new Error("Shopify access token was not returned");
   }
 
+  const expiresIn = Number(response.data.expires_in) || DEFAULT_TOKEN_TTL_SECONDS;
   cachedToken = response.data.access_token;
+  tokenExpiresAt = Date.now() + expiresIn * 1000;
 
-  const expiresIn =
-    Number(response.data.expires_in) || 86400;
-
-  tokenExpiresAt =
-    Date.now() + expiresIn * 1000;
-
-  console.log("Shopify access token generated");
+  logger.info("Shopify access token generated");
 
   return cachedToken;
 }
 
 async function shopifyGraphQL(query, variables = {}) {
+  const shopDomain = process.env.SHOPIFY_STORE_DOMAIN;
+  if (!shopDomain) {
+    throw new Error("SHOPIFY_STORE_DOMAIN is missing");
+  }
+
   const token = await getShopifyAccessToken();
 
-  const shopDomain = process.env.SHOPIFY_STORE_DOMAIN;
-
-  const url =
-    `https://${shopDomain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`;
-
   const response = await axios.post(
-    url,
-    {
-      query,
-      variables
-    },
+    `https://${shopDomain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`,
+    { query, variables },
     {
       headers: {
         "Content-Type": "application/json",
@@ -94,23 +84,31 @@ async function shopifyGraphQL(query, variables = {}) {
   );
 
   if (response.data?.errors?.length) {
-    throw new Error(
-      response.data.errors
-        .map(error => error.message)
-        .join(", ")
-    );
+    throw new Error(response.data.errors.map(error => error.message).join(", "));
   }
 
   return response.data?.data || {};
 }
 
-async function getProductInfo(productId) {
-  return {
-    title: "Your product",
-    imageUrl: STATIC_LOGO_URL
-  };
-}
+const TAGS_ADD_MUTATION = `
+  mutation addTags($id: ID!, $tags: [String!]!) {
+    tagsAdd(id: $id, tags: $tags) {
+      node {
+        id
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
 
+/**
+ * Add a tag to a Shopify order.
+ * @param {string|number} shopifyOrderId - Numeric order ID or a full `gid://shopify/Order/...` ID
+ * @param {string} tag
+ */
 async function addOrderTag(shopifyOrderId, tag) {
   if (!shopifyOrderId) {
     throw new Error("Shopify Order ID is missing");
@@ -120,45 +118,18 @@ async function addOrderTag(shopifyOrderId, tag) {
     ? String(shopifyOrderId)
     : `gid://shopify/Order/${shopifyOrderId}`;
 
-  const query = `
-    mutation addTags($id: ID!, $tags: [String!]!) {
-      tagsAdd(id: $id, tags: $tags) {
-        node {
-          id
-        }
-        userErrors {
-          field
-          message
-        }
-      }
-    }
-  `;
-
-  const data = await shopifyGraphQL(
-    query,
-    {
-      id: orderGid,
-      tags: [tag]
-    }
-  );
-
-  const errors = data.tagsAdd?.userErrors || [];
+  const data = await shopifyGraphQL(TAGS_ADD_MUTATION, { id: orderGid, tags: [tag] });
 
   if (!data.tagsAdd) {
     throw new Error("Shopify did not return a tagsAdd response");
   }
 
-  if (errors.length) {
-    throw new Error(
-      errors
-        .map(error => error.message)
-        .join(", ")
-    );
+  const userErrors = data.tagsAdd.userErrors || [];
+  if (userErrors.length) {
+    throw new Error(userErrors.map(error => error.message).join(", "));
   }
 
-  console.log(
-    `Shopify tag added: ${tag} → Order ${shopifyOrderId}`
-  );
+  logger.info("Shopify tag added", { tag, shopifyOrderId: String(shopifyOrderId) });
 
   return data.tagsAdd;
 }
@@ -166,6 +137,5 @@ async function addOrderTag(shopifyOrderId, tag) {
 module.exports = {
   getShopifyAccessToken,
   shopifyGraphQL,
-  getProductInfo,
   addOrderTag
 };

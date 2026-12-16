@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+const adminAuth = require("../middleware/adminAuth");
 const {
   sendBulkMessages,
   getBulkStatus,
@@ -9,6 +10,8 @@ const {
   sendCampaign,
   testSend
 } = require("../controllers/bulkWhatsappController");
+
+router.use(adminAuth);
 
 /**
  * Bulk Message Endpoints

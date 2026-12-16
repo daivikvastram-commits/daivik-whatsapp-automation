@@ -21,3 +21,15 @@ exports.api = onRequest(
   { secrets: [shopifyAccessToken] },
   handleRequest
 );
+
+// Abandoned cart reminders: Firebase creates the Cloud Scheduler job on deploy.
+const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { processDueReminders } = require("./services/abandonedCartService");
+
+exports.abandonedCartReminders = onSchedule(
+  { schedule: "every 5 minutes", timeZone: "Asia/Kolkata", retryCount: 0 },
+  async () => {
+    const summary = await processDueReminders();
+    console.log("Abandoned cart run", summary);
+  }
+);

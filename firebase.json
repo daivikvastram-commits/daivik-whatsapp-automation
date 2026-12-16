@@ -11,5 +11,8 @@
       "firebase-functions",
       "*.local"
     ]
+  },
+  "firestore": {
+    "indexes": "firestore.indexes.json"
   }
 }

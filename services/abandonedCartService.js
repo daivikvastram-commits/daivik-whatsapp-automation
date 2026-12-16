@@ -150,10 +150,6 @@ async function sendReminder(token, config, nowMs) {
       null,
       checkoutButtonSuffix(cart.checkoutUrl)
     );
-
-    await cartRef.update({ status: "reminded", remindedAt: new Date(nowMs).toISOString() });
-    logger.info("Abandoned cart reminder sent", { token });
-    return true;
   } catch (error) {
     const message = error.response?.data?.error?.message || error.message;
     logger.error("Abandoned cart reminder failed", { token, error: message });
@@ -163,6 +159,15 @@ async function sendReminder(token, config, nowMs) {
     await contactRef.set({ lastReminderAt: previousLastReminderAt }, { merge: true }).catch(() => {});
     return false;
   }
+
+  // The message is already delivered at this point. If this write fails, the cart stays
+  // "sending" (never resent), which is the safe direction.
+  await cartRef
+    .update({ status: "reminded", remindedAt: new Date(nowMs).toISOString() })
+    .catch(error => logger.error("Reminder sent but status update failed", { token, error: error.message }));
+
+  logger.info("Abandoned cart reminder sent", { token });
+  return true;
 }
 
 /**

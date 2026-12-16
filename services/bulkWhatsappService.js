@@ -2,25 +2,46 @@ const axios = require("axios");
 const { getFirestore } = require("firebase-admin/firestore");
 const logger = require("../utils/logger");
 const CONSTANTS = require("../utils/constants");
+const { httpError } = require("../utils/httpError");
+const { normalizePhone, isValidWhatsAppNumber } = require("../utils/phone");
+const { messagesUrl, requestOptions } = require("../utils/whatsappApi");
+const {
+  resolveTemplateOptions,
+  prepareTemplateContacts,
+  invalidTemplateRequest,
+  TEMPLATES_WITH_BODY_PARAMS
+} = require("../utils/bulkTemplate");
 
 const db = getFirestore();
+const { CAMPAIGNS, CONTACTS } = CONSTANTS.FIREBASE;
+
+/** Normalize and validate a recipient, throwing if it cannot be a WhatsApp number. */
+function toValidRecipient(phone) {
+  const value = normalizePhone(phone);
+  if (!isValidWhatsAppNumber(value)) {
+    throw new Error(`Invalid phone number: ${phone} (formatted as ${value})`);
+  }
+  return value;
+}
+
+function conflict(message) {
+  return httpError(CONSTANTS.HTTP_STATUS.CONFLICT, message);
+}
 
 /**
- * Bulk WhatsApp Message Sender Service
- * Handles queue management, rate limiting, and batch processing for Meta WhatsApp Cloud API
+ * Bulk WhatsApp message sender: in-memory queue, rate limiting, and campaign persistence.
+ * Campaign sends are serialized with the shared queue so only one run is in flight.
  */
 class BulkWhatsappSender {
   constructor() {
     this.queue = [];
     this.isProcessing = false;
+    this.campaignInProgress = false;
     this.rateLimit = CONSTANTS.WHATSAPP.RATE_LIMIT;
     this.processingDelay = 1000 / this.rateLimit;
     this.validateEnvironment();
   }
 
-  /**
-   * Validate required environment variables at startup
-   */
   validateEnvironment() {
     const missingVars = CONSTANTS.REQUIRED_ENV_VARS.filter(
       varName => !process.env[varName]
@@ -33,127 +54,87 @@ class BulkWhatsappSender {
     }
   }
 
-  /**
-   * Get Meta Graph API URL
-   */
-  getApiUrl() {
-    const version = process.env.META_GRAPH_API_VERSION || "v23.0";
-    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-    return `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
-  }
-
-  /**
-   * Normalize phone number to WhatsApp format (91 country code for India)
-   * Handles: 10-digit, 12-digit, leading zeros, existing country codes
-   */
-  normalizePhone(phone) {
-    let value = String(phone || "").replace(/\D/g, "");
-
-    // Remove leading zero and add country code
-    if (value.startsWith("0")) {
-      value = "91" + value.substring(1);
-    }
-
-    // Add country code if 10 digits
-    if (value.length === 10) {
-      value = "91" + value;
-    }
-
-    // Validate final length
-    const isValid = value.length >= CONSTANTS.WHATSAPP.MIN_PHONE_LENGTH &&
-                    value.length <= CONSTANTS.WHATSAPP.MAX_PHONE_LENGTH;
-
-    if (!isValid) {
-      throw new Error(
-        `Invalid phone number: ${phone} (formatted as ${value})`
-      );
-    }
-
-    return value;
-  }
-
-  /**
-   * Send Mata Rani Template Message via Meta WhatsApp Cloud API
-   * @param {string} to - Phone number
-   * @param {array} bodyParams - Body parameters (ignored for image-only format)
-   * @returns {Promise<object>} Send result with messageId or error
-   */
+  /** Send a Mata Rani template. Kept for backwards compatibility; body params are ignored. */
   async sendMataRaniTemplate(to, bodyParams = []) {
-    const normalizedPhone = this.normalizePhone(to);
+    return this.sendTemplateMessage(to, bodyParams);
+  }
+
+  /**
+   * Send one template message. Never throws for send failures: returns
+   * `{ success: false, error }` so a batch can continue. Validation errors do throw.
+   */
+  async sendTemplateMessage(to, bodyParams = [], options = {}) {
+    const { templateName, imageUrl } = resolveTemplateOptions(options);
+    if (!Array.isArray(bodyParams)) {
+      throw invalidTemplateRequest("bodyParams must be an array");
+    }
+    const recipient = toValidRecipient(to);
+
+    const components = [
+      {
+        type: "header",
+        parameters: [{ type: "image", image: { link: imageUrl } }]
+      }
+    ];
+
+    // Mata Rani stays image-only; templates with body variables get them appended.
+    if (TEMPLATES_WITH_BODY_PARAMS.has(templateName) && bodyParams.length) {
+      components.push({
+        type: "body",
+        parameters: bodyParams.map(value => ({ type: "text", text: String(value) }))
+      });
+    }
 
     const payload = {
       messaging_product: "whatsapp",
       recipient_type: "individual",
-      to: normalizedPhone,
+      to: recipient,
       type: "template",
       template: {
-        name: "mata_rani_new_collections",
+        name: templateName,
         language: { code: "en" },
-        components: [
-          {
-            type: "header",
-            parameters: [
-              {
-                type: "image",
-                image: {
-                  link: process.env.MATA_RANI_IMAGE_URL ||
-                    CONSTANTS.WHATSAPP.DEFAULT_IMAGE_URL
-                }
-              }
-            ]
-          }
-        ]
+        components
       }
     };
 
     try {
-      const response = await axios.post(
-        this.getApiUrl(),
-        payload,
-        {
-          headers: {
-            Authorization: `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}`,
-            "Content-Type": "application/json"
-          },
-          timeout: CONSTANTS.WHATSAPP.MESSAGE_TIMEOUT
-        }
-      );
-
+      const response = await axios.post(messagesUrl(), payload, requestOptions());
       const messageId = response.data.messages?.[0]?.id;
-      logger.info(`Message sent`, { phone: normalizedPhone, messageId });
+
+      logger.info("Template message accepted by Meta", { templateName, messageId });
 
       return {
         success: true,
-        phone: normalizedPhone,
+        phone: recipient,
+        templateName,
         messageId,
         timestamp: new Date().toISOString()
       };
     } catch (error) {
-      const errorMessage = error.response?.data?.error?.message ||
-                          error.message ||
-                          "Unknown error";
-      logger.error(`Message send failed`, {
-        phone: normalizedPhone,
+      const errorMessage = error.response?.data?.error?.message || error.message || "Unknown error";
+
+      logger.error("Message send failed", {
+        templateName,
         error: errorMessage,
         code: error.response?.data?.error?.code
       });
 
       return {
         success: false,
-        phone: normalizedPhone,
+        phone: recipient,
+        templateName,
         error: errorMessage,
         timestamp: new Date().toISOString()
       };
     }
   }
 
-  /**
-   * Add message to queue
-   */
-  addToQueue(phone, bodyParams = []) {
+  addToQueue(phone, bodyParams = [], options = {}) {
+    const templateOptions = resolveTemplateOptions(options);
     this.queue.push({
       phone,
       bodyParams,
+      ...templateOptions,
       status: "pending",
       addedAt: new Date().toISOString()
     });
@@ -164,18 +145,14 @@ class BulkWhatsappSender {
     };
   }
 
-  /**
-   * Add multiple messages to queue
-   */
-  addBatchToQueue(contacts) {
+  addBatchToQueue(contacts, options = {}) {
     if (!Array.isArray(contacts)) {
       throw new Error("Contacts must be an array");
     }
 
-    contacts.forEach(contact => {
-      const phone = contact.phone || contact;
-      const bodyParams = contact.bodyParams || [];
-      this.addToQueue(phone, bodyParams);
+    const preparedContacts = prepareTemplateContacts(contacts, options);
+    preparedContacts.forEach(contact => {
+      this.addToQueue(contact.phone, contact.bodyParams, contact);
     });
 
     return {
@@ -185,14 +162,14 @@ class BulkWhatsappSender {
   }
 
   /**
-   * Process queue with rate limiting
-   * @param {function} onProgress - Callback for progress updates
-   * @returns {Promise<object>} Results summary
+   * Drain the queue, one message per rate-limit interval.
+   * Returns undefined if a run is already in progress.
+   * @param {function} [onProgress] - Called after each message with running totals
    */
   async processQueue(onProgress) {
     if (this.isProcessing) {
       logger.warn("Queue already processing");
-      return;
+      return undefined;
     }
 
     this.isProcessing = true;
@@ -205,22 +182,37 @@ class BulkWhatsappSender {
 
     logger.info("Bulk send started", { total: this.queue.length });
 
-    while (this.queue.length > 0) {
-      const job = this.queue.shift();
+    try {
+      while (this.queue.length > 0) {
+        const job = this.queue.shift();
 
-      try {
-        const result = await this.sendMataRaniTemplate(job.phone, job.bodyParams);
+        try {
+          const result = await this.sendTemplateMessage(job.phone, job.bodyParams, job);
 
-        if (result.success) {
-          results.sent++;
-          job.status = "sent";
-        } else {
+          if (result.success) {
+            results.sent++;
+            job.status = "sent";
+          } else {
+            results.failed++;
+            job.status = "failed";
+            job.error = result.error;
+          }
+
+          results.details.push(result);
+        } catch (error) {
           results.failed++;
-          job.status = "failed";
-          job.error = result.error;
-        }
+          job.status = "error";
+          job.error = error.message;
+          results.details.push({
+            success: false,
+            phone: job.phone,
+            templateName: job.templateName,
+            error: error.message,
+            timestamp: new Date().toISOString()
+          });
 
-        results.details.push(result);
+          logger.error("Queue job failed", { error: error.message });
+        }
 
         if (onProgress) {
           onProgress({
@@ -231,24 +223,11 @@ class BulkWhatsappSender {
           });
         }
 
-        // Rate limiting delay
         await this.delay(this.processingDelay);
-      } catch (error) {
-        results.failed++;
-        job.status = "error";
-        job.error = error.message;
-        results.details.push({
-          success: false,
-          phone: job.phone,
-          error: error.message,
-          timestamp: new Date().toISOString()
-        });
-
-        logger.error(`Queue job failed`, { phone: job.phone, error: error.message });
       }
+    } finally {
+      this.isProcessing = false;
     }
-
-    this.isProcessing = false;
 
     logger.info("Bulk send completed", {
       sent: results.sent,
@@ -259,9 +238,6 @@ class BulkWhatsappSender {
     return results;
   }
 
-  /**
-   * Get queue status
-   */
   getQueueStatus() {
     return {
       queueSize: this.queue.length,
@@ -274,30 +250,21 @@ class BulkWhatsappSender {
     };
   }
 
-  /**
-   * Clear queue
-   */
   clearQueue() {
     const count = this.queue.length;
     this.queue = [];
     return { message: `Cleared ${count} messages from queue` };
   }
 
-  /**
-   * Helper: Delay function
-   */
   delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   /**
-   * Save bulk send campaign to Firebase
-   * @param {string} campaignName - Campaign name
-   * @param {array} contacts - Array of contacts
-   * @param {object} metadata - Additional metadata
-   * @returns {Promise<object>} Campaign details with ID
+   * Persist a campaign and its contacts in Firestore.
+   * @returns {Promise<object>} Campaign summary including the new campaignId
    */
-  async saveCampaign(campaignName, contacts, metadata = {}) {
+  async saveCampaign(campaignName, contacts, metadata = {}, options = {}) {
     if (!campaignName) {
       throw new Error("Campaign name is required");
     }
@@ -306,46 +273,45 @@ class BulkWhatsappSender {
       throw new Error("Contacts must be a non-empty array");
     }
 
+    const templateOptions = resolveTemplateOptions(options);
+    const preparedContacts = prepareTemplateContacts(contacts, templateOptions);
+    const now = new Date().toISOString();
     const campaign = {
       name: campaignName,
+      ...templateOptions,
       totalContacts: contacts.length,
       status: "pending",
       metadata,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      results: {
-        sent: 0,
-        failed: 0,
-        total: 0
-      }
+      createdAt: now,
+      updatedAt: now,
+      results: { sent: 0, failed: 0, total: 0 }
     };
 
     try {
-      const docRef = await db.collection(CONSTANTS.FIREBASE.CAMPAIGNS).add(campaign);
+      const docRef = await db.collection(CAMPAIGNS).add(campaign);
 
-      // Save contacts in batch
-      const batch = db.batch();
-      contacts.forEach(contact => {
-        const contactRef = db
-          .collection(CONSTANTS.FIREBASE.CAMPAIGNS)
-          .doc(docRef.id)
-          .collection(CONSTANTS.FIREBASE.CONTACTS)
-          .doc();
-        batch.set(contactRef, {
-          phone: contact.phone || contact,
-          bodyParams: contact.bodyParams || [],
-          status: "pending",
-          createdAt: new Date().toISOString()
+      for (let offset = 0; offset < preparedContacts.length; offset += CONSTANTS.FIREBASE.BATCH_SIZE) {
+        const batch = db.batch();
+        preparedContacts.slice(offset, offset + CONSTANTS.FIREBASE.BATCH_SIZE).forEach(contact => {
+          const contactRef = db.collection(CAMPAIGNS).doc(docRef.id).collection(CONTACTS).doc();
+          batch.set(contactRef, {
+            phone: contact.phone,
+            bodyParams: contact.bodyParams,
+            templateName: contact.templateName,
+            imageUrl: contact.imageUrl,
+            status: "pending",
+            createdAt: new Date().toISOString()
+          });
         });
-      });
-
-      await batch.commit();
+        await batch.commit();
+      }
 
       logger.info("Campaign saved", { campaignId: docRef.id, name: campaignName });
 
       return {
         campaignId: docRef.id,
         name: campaignName,
+        ...templateOptions,
         totalContacts: contacts.length,
         status: "ready"
       };
@@ -356,26 +322,17 @@ class BulkWhatsappSender {
   }
 
   /**
-   * Get campaign details from Firebase
-   * @param {string} campaignId - Campaign document ID
-   * @returns {Promise<object>} Campaign data with contacts
+   * @throws {Error} with status 404 when the campaign does not exist
    */
   async getCampaignDetails(campaignId) {
     try {
-      const campaign = await db
-        .collection(CONSTANTS.FIREBASE.CAMPAIGNS)
-        .doc(campaignId)
-        .get();
+      const campaign = await db.collection(CAMPAIGNS).doc(campaignId).get();
 
       if (!campaign.exists) {
-        throw new Error("Campaign not found");
+        throw httpError(CONSTANTS.HTTP_STATUS.NOT_FOUND, "Campaign not found", CONSTANTS.ERROR_CODES.CAMPAIGN_NOT_FOUND);
       }
 
-      const contacts = await db
-        .collection(CONSTANTS.FIREBASE.CAMPAIGNS)
-        .doc(campaignId)
-        .collection(CONSTANTS.FIREBASE.CONTACTS)
-        .get();
+      const contacts = await db.collection(CAMPAIGNS).doc(campaignId).collection(CONTACTS).get();
 
       logger.debug("Campaign details fetched", { campaignId });
 
@@ -383,10 +340,7 @@ class BulkWhatsappSender {
         ...campaign.data(),
         campaignId,
         contactCount: contacts.size,
-        contacts: contacts.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }))
+        contacts: contacts.docs.map(doc => ({ id: doc.id, ...doc.data() }))
       };
     } catch (error) {
       logger.error("Campaign fetch failed", { campaignId, error: error.message });
@@ -395,45 +349,54 @@ class BulkWhatsappSender {
   }
 
   /**
-   * Send campaign to all contacts
-   * @param {string} campaignId - Campaign document ID
-   * @param {function} onProgress - Progress callback
-   * @returns {Promise<object>} Campaign results
+   * Send a campaign to all of its contacts and wait for the run to finish.
+   *
+   * A synchronous reservation flag guards against concurrent sends: two requests
+   * that both pass the busy check before either awaits would otherwise enqueue
+   * the same contacts twice.
+   *
+   * @returns {Promise<{campaignId: string, results: object}>}
    */
   async sendCampaign(campaignId, onProgress) {
+    if (this.campaignInProgress || this.isProcessing || this.queue.length > 0) {
+      throw conflict("Wait for the current message queue to finish before sending a campaign");
+    }
+    this.campaignInProgress = true;
+
     try {
       const campaign = await this.getCampaignDetails(campaignId);
 
-      if (campaign.status === "completed") {
-        throw new Error("Campaign already completed");
+      // A "processing" campaign may have been partially sent; resending could duplicate messages.
+      if (campaign.status === "completed" || campaign.status === "processing") {
+        throw conflict(`Campaign already ${campaign.status}`);
       }
 
-      // Update campaign status
-      await db.collection(CONSTANTS.FIREBASE.CAMPAIGNS).doc(campaignId).update({
+      const campaignRef = db.collection(CAMPAIGNS).doc(campaignId);
+      await campaignRef.update({
         status: "processing",
         startedAt: new Date().toISOString()
       });
 
-      // Add to queue and process
-      this.addBatchToQueue(campaign.contacts);
+      this.addBatchToQueue(campaign.contacts, {
+        templateName: campaign.templateName,
+        imageUrl: campaign.imageUrl
+      });
       const results = await this.processQueue(onProgress);
 
-      // Update campaign with results
-      await db.collection(CONSTANTS.FIREBASE.CAMPAIGNS).doc(campaignId).update({
+      await campaignRef.update({
         status: "completed",
         results,
         completedAt: new Date().toISOString()
       });
 
-      logger.info("Campaign send completed", { campaignId, ...results });
+      logger.info("Campaign send completed", { campaignId, sent: results.sent, failed: results.failed });
 
-      return {
-        campaignId,
-        results
-      };
+      return { campaignId, results };
     } catch (error) {
       logger.error("Campaign send failed", { campaignId, error: error.message });
       throw error;
+    } finally {
+      this.campaignInProgress = false;
     }
   }
 }

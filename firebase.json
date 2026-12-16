@@ -1,6 +1,9 @@
 {
   "functions": {
     "source": ".",
+    "predeploy": [
+      "npm run build:admin"
+    ],
     "ignore": [
       "node_modules",
       ".git",

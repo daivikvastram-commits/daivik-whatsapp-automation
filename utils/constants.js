@@ -19,12 +19,16 @@ const CONSTANTS = {
 
   // WhatsApp Configuration
   WHATSAPP: {
+    GRAPH_API_VERSION: 'v23.0',
     RATE_LIMIT: 80, // Messages per second
     MAX_BATCH_SIZE: 10000,
     MIN_PHONE_LENGTH: 10,
     MAX_PHONE_LENGTH: 15,
     MESSAGE_TIMEOUT: 30000, // 30 seconds
-    DEFAULT_IMAGE_URL: 'https://www.gstatic.com/webp/gallery/1.jpg'
+    DEFAULT_IMAGE_URL: 'https://www.gstatic.com/webp/gallery/1.jpg',
+    LADDU_GOPAL_IMAGE_URL: 'https://daivikvastram.com/cdn/shop/files/Laddu_Gopal_dress_0000_Laddu_Gopal_dress.jpg',
+    LADDU_GOPAL_WOOLLEN_IMAGE_URL: 'https://daivikvastram.com/cdn/shop/articles/woolen.png?v=1794941331',
+    SHOPIFY_LOGO_URL: 'https://daivikvastram.com/cdn/shop/files/Fixed_Logo.png?v=1778159991&width=375'
   },
 
   // Error Codes
@@ -54,7 +58,12 @@ const CONSTANTS = {
   // Firebase collections
   FIREBASE: {
     CAMPAIGNS: 'campaigns',
-    CONTACTS: 'contacts'
+    CONTACTS: 'contacts',
+    COD_ORDERS: 'codOrders',
+    TRACKING_NOTIFICATIONS: 'trackingNotifications',
+    ABANDONED_CARTS: 'abandonedCarts',
+    ABANDONED_CART_CONTACTS: 'abandonedCartContacts',
+    BATCH_SIZE: 400 // Firestore allows up to 500 writes per batch
   }
 };
 

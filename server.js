@@ -7,13 +7,21 @@ const CONSTANTS = require("./utils/constants");
 const whatsappRoutes = require("./routes/whatsapp");
 const shopifyRoutes = require("./routes/shopify");
 const bulkRoutes = require("./routes/bulk");
+const adminRoutes = require("./routes/admin");
+const adminAuth = require("./middleware/adminAuth");
+const { startAbandonedCartScheduler } = require("./services/abandonedCartService");
+const path = require("node:path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const NODE_ENV = process.env.NODE_ENV || "development";
 
-// Middleware
-app.use(express.json());
+// Keep the raw body so webhook signatures (Shopify HMAC) can be verified.
+app.use(express.json({
+  verify: (req, res, buf) => {
+    req.rawBody = buf;
+  }
+}));
 
 // Request logging middleware
 app.use((req, res, next) => {
@@ -30,6 +38,10 @@ app.get("/health", (req, res) => {
     timestamp: new Date().toISOString()
   });
 });
+
+app.use("/admin", express.static(path.join(__dirname, "public", "admin")));
+
+app.use("/admin/api", adminAuth, adminRoutes);
 
 // Home page
 app.get("/", (req, res) => {
@@ -130,13 +142,22 @@ app.use((req, res) => {
 
 // Global error handler middleware
 app.use((err, req, res, next) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+
+  const status = err.status || CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR;
+  const isServerError = status >= 500;
+
   logger.error("Unhandled error", {
+    status,
     message: err.message,
     stack: NODE_ENV === "development" ? err.stack : undefined
   });
 
-  res.status(err.status || CONSTANTS.HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
-    error: err.message || "Internal server error",
+  // Hide internal details from clients on server errors; client errors keep their message.
+  res.status(status).json({
+    error: isServerError ? "Internal server error" : err.message,
     code: err.code || "INTERNAL_ERROR",
     ...(NODE_ENV === "development" && { stack: err.stack })
   });
@@ -151,6 +172,11 @@ if (require.main === module) {
       timestamp: new Date().toISOString()
     });
   });
+
+  // Abandoned cart reminders are opt-in: set ABANDONED_CART_ENABLED=true.
+  if (process.env.ABANDONED_CART_ENABLED === "true") {
+    startAbandonedCartScheduler();
+  }
 
   // Graceful shutdown
   process.on("SIGTERM", () => {

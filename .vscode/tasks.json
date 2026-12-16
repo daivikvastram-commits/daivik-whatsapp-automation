@@ -1,0 +1,13 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Validate JavaScript for deployment",
+			"type": "shell",
+			"command": "$files = @('index.js', 'server.js') + @(Get-ChildItem config,controllers,routes,services,utils -Filter *.js -Recurse | ForEach-Object { $_.FullName }); foreach ($file in $files) { node --check $file; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; Write-Output 'JavaScript syntax validation passed'",
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		}
+	]
+}
